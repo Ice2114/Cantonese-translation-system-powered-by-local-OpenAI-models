@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>粵英語音即時翻譯機 (本地 Whisper 版)</title>
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 850px; margin: 20px auto; padding: 20px; background-color: #f4f7f6; color: #333; }
+        h1 { text-align: center; color: #2c3e50; margin-bottom: 25px; }
+        .card { background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px; box-shadow: 0 2px 5px rgba(0,0,0,0.08); }
+        .room-box { border-left: 5px solid #3498db; }
+        .manual-box { border-left: 5px solid #9b59b6; }
+        
+        .row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+        input[type="text"] { padding: 8px 12px; font-size: 14px; border: 1px solid #ccc; border-radius: 4px; flex-grow: 1; min-width: 200px; }
+        .btn { padding: 8px 16px; font-size: 14px; background-color: #3498db; color: white; border: none; border-radius: 4px; cursor: pointer; }
+        .btn:hover { background-color: #2980b9; }
+        
+        .viewer-link-box { margin-top: 12px; padding: 10px; background: #eef6fc; border: 1px solid #3498db; border-radius: 4px; display: none; }
+        .viewer-link-box a { color: #2980b9; font-weight: bold; word-break: break-all; }
+
+        .controls { display: flex; justify-content: center; gap: 15px; margin: 20px 0; }
+        button.action-btn { padding: 12px 24px; font-size: 16px; border: none; border-radius: 6px; cursor: pointer; transition: background 0.3s; }
+        #startBtn { background-color: #2ecc71; color: white; }
+        #startBtn:hover { background-color: #27ae60; }
+        #stopBtn { background-color: #e74c3c; color: white; }
+        #stopBtn:hover { background-color: #c0392b; }
+        #saveBtn { background-color: #3498db; color: white; }
+        #saveBtn:hover { background-color: #2980b9; }
+        button:disabled { background-color: #bdc3c7 !important; cursor: not-allowed; opacity: 0.7; }
+
+        .status { text-align: center; font-weight: bold; margin-bottom: 15px; height: 20px; }
+        .recording { color: #e74c3c; }
+
+        .live-card { background: #ffffff; border: 2px dashed #3498db; padding: 15px; border-radius: 8px; margin-bottom: 20px; }
+        .live-title { font-weight: bold; color: #2980b9; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #eee; padding-bottom: 8px; }
+        .live-dot { height: 10px; width: 10px; background-color: #e74c3c; border-radius: 50%; display: inline-block; animation: blink 1s infinite; }
+        @keyframes blink { 0% { opacity: 1; } 50% { opacity: 0.3; } 100% { opacity: 1; } }
+
+        .live-sub-box { background: #f8f9fa; padding: 8px 12px; border-radius: 6px; font-size: 15px; word-break: break-all; }
+
+        .history-box { background: white; padding: 15px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); height: 320px; overflow-y: auto; }
+        .log-item { margin-bottom: 10px; padding: 8px; border-bottom: 1px dashed #eee; font-size: 15px; border-radius: 4px; transition: all 0.2s; position: relative; }
+        .time { font-size: 0.8em; color: #7f8c8d; }
+        
+        .btn-group { float: right; display: flex; gap: 5px; }
+        .btn-action { padding: 4px 8px; font-size: 12px; color: white; border: none; border-radius: 4px; cursor: pointer; }
+        .btn-edit { background-color: #f39c12; }
+        .btn-del { background-color: #e74c3c; }
+        .btn-del.restore { background-color: #27ae60; }
+        .deleted-item { text-decoration: line-through; opacity: 0.45; background-color: #f2f2f2; }
+    </style>
+</head>
+<body>
+
+    <h1>🎙️ 粵英語音即時翻譯機 (<span id="gpuName">本地 GPU</span> 加速)</h1>
+
+    <div class="card room-box">
+        <strong>📡 步驟：設定直播房間號碼</strong>
+        <div class="row">
+            <input type="text" id="roomIdInput" placeholder="請輸入房間號碼 (例如: room101)">
+            <button class="btn" id="createRoomBtn">建立/開啟房間</button>
+        </div>
+        <div id="roomStatus" style="margin-top:8px; font-weight:bold; color:#7f8c8d;">狀態：尚未建立房間</div>
+        
+        <div id="viewerLinkBox" class="viewer-link-box">
+            🔗 觀眾分享網址：<a id="viewerLink" href="#" target="_blank"></a>
+        </div>
+    </div>
+
+    <div class="card manual-box">
+        <strong>✏️ 手動輸入與翻譯發送（備援發送）</strong>
+        <div class="row" style="margin-top:10px;">
+            <input type="text" id="manualText" placeholder="原文 (粵語/中文)">
+            <input type="text" id="manualTrans" placeholder="翻譯內容 (英文)">
+            <button class="btn" id="sendManualBtn" style="background-color: #8e44ad;">🚀 發送至觀眾端</button>
+        </div>
+    </div>
+
+    <div class="controls">
+        <button id="startBtn" class="action-btn" disabled>開始錄音翻譯</button>
+        <button id="stopBtn" class="action-btn" disabled>停止錄音</button>
+        <button id="saveBtn" class="action-btn" disabled>下載紀錄 (.txt)</button>
+    </div>
+
+    <div id="status" class="status">請先建立直播房間...</div>
+
+    <div class="live-card">
+        <div class="live-title"><span class="live-dot"></span> 本地 Whisper 翻譯狀態：</div>
+        <div class="live-sub-box">
+            <div><strong>🎙️ 錄音狀態：</strong><span id="liveInterim" style="color: #d35400;">(等待開始...)</span></div>
+        </div>
+        <div class="live-sub-box" style="margin-top: 8px;">
+            <strong>🔤 最新 Whisper 翻譯結果：</strong><span id="liveTranslation" style="color: #27ae60;">(尚無翻譯)</span>
+        </div>
+    </div>
+
+    <div class="history-box">
+        <h3 style="margin-top:0; color:#34495e;">📜 逐字翻譯紀錄</h3>
+        <div id="logContent"></div>
+    </div>
+
+    <script>
+        const defaultRoom = "room" + Math.floor(1000 + Math.random() * 9000);
+        document.getElementById('roomIdInput').value = defaultRoom;
+
+        // Auto-detect GPU name from the local server
+        async function detectGPU() {
+            try {
+                const resp = await fetch('http://127.0.0.1:5000/health');
+                const data = await resp.json();
+                if (data.device) {
+                    document.getElementById('gpuName').textContent = data.device;
+                }
+            } catch (e) {
+                document.getElementById('gpuName').textContent = '本地 GPU (伺服器未啟動)';
+            }
+        }
+        detectGPU();
+        setInterval(detectGPU, 15000); // refresh every 15s
+
+        let mqttClient = null;
+        let currentTopic = "";
+        let isRoomReady = false;
+
+        document.getElementById('createRoomBtn').addEventListener('click', () => {
+            const roomVal = document.getElementById('roomIdInput').value.trim() || defaultRoom;
+            currentTopic = `company/trans/room/${roomVal}`;
+            const roomStatusEl = document.getElementById('roomStatus');
+
+            if (mqttClient) mqttClient.end();
+            roomStatusEl.textContent = "📡 正在連線至雲端頻道...";
+            mqttClient = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+
+            mqttClient.on('connect', () => {
+                isRoomReady = true;
+                roomStatusEl.textContent = `🟢 房間【${roomVal}】已建立`;
+                roomStatusEl.style.color = "#2ecc71";
+
+                const baseURL = window.location.href.substring(0, window.location.href.lastIndexOf('/') + 1);
+                const viewerUrl = `${baseURL}viewer.html?room=${encodeURIComponent(roomVal)}`;
+                
+                document.getElementById('viewerLink').href = viewerUrl;
+                document.getElementById('viewerLink').textContent = viewerUrl;
+                document.getElementById('viewerLinkBox').style.display = 'block';
+
+                document.getElementById('startBtn').disabled = false;
+                document.getElementById('status').textContent = '準備就緒，可開始錄音';
+            });
+        });
+
+        let mediaRecorder = null;
+        let audioChunks = [];
+        let sliceTimer = null;
+        let fullTranscript = [];
+        const SLICE_INTERVAL = 6000; // 精確 6 秒切塊
+
+        async function initAudioRecording() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                mediaRecorder = new MediaRecorder(stream, { mimeType: getSupportedMimeType() });
+
+                mediaRecorder.ondataavailable = (e) => {
+                    if (e.data && e.data.size > 0) audioChunks.push(e.data);
+                };
+
+                mediaRecorder.onstop = async () => {
+                    if (audioChunks.length > 0) {
+                        const audioBlob = new Blob(audioChunks, { type: mediaRecorder.mimeType });
+                        audioChunks = [];
+                        if (audioBlob.size > 2000) processAudioChunk(audioBlob);
+                    }
+                };
+                return true;
+            } catch (err) {
+                alert('無法存取麥克風！' + err);
+                return false;
+            }
+        }
+
+        function getSupportedMimeType() {
+            const types = ['audio/webm', 'audio/mp4', 'audio/ogg', 'audio/wav'];
+            for (let t of types) { if (MediaRecorder.isTypeSupported(t)) return t; }
+            return '';
+        }
+
+        function sliceAndSendAudio() {
+            if (mediaRecorder && mediaRecorder.state === "recording") {
+                mediaRecorder.stop();
+                mediaRecorder.start();
+            }
+        }
+
+        async function processAudioChunk(audioBlob) {
+            document.getElementById('liveTranslation').textContent = `[GPU 翻譯中...]`;
+
+            try {
+                const formData = new FormData();
+                formData.append("file", audioBlob, "speech.webm");
+
+                // 呼叫本地 4060 API 伺服器
+                const response = await fetch("http://127.0.0.1:5000/translate", {
+                    method: "POST",
+                    body: formData
+                });
+
+                const data = await response.json();
+                const translatedEnglish = (data.text || "").trim();
+
+                if (translatedEnglish !== "") {
+                    document.getElementById('liveTranslation').textContent = translatedEnglish;
+                    const msgId = 'msg_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+                    renderAndPublishMessage(msgId, new Date().toLocaleTimeString(), "(廣東話語音)", translatedEnglish);
+                } else {
+                    document.getElementById('liveTranslation').textContent = "(6秒內無無效語音)";
+                }
+            } catch (err) {
+                console.error("翻譯失敗:", err);
+                document.getElementById('liveTranslation').textContent = `⚠️ 本地伺服器連線失敗，請檢查黑底視窗是否開啟`;
+            }
+        }
+
+        document.getElementById('sendManualBtn').addEventListener('click', () => {
+            const orig = document.getElementById('manualText').value.trim();
+            const trans = document.getElementById('manualTrans').value.trim();
+            if (!orig && !trans) return;
+
+            document.getElementById('manualText').value = '';
+            document.getElementById('manualTrans').value = '';
+            
+            const msgId = 'msg_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+            renderAndPublishMessage(msgId, new Date().toLocaleTimeString(), orig || "(無原文)", trans || orig);
+        });
+
+        function renderAndPublishMessage(msgId, timeStamp, originalText, translatedText) {
+            const logEntry = { id: msgId, time: timeStamp, original: originalText, english: translatedText, isDeleted: false };
+            fullTranscript.push(logEntry);
+
+            const logContentEl = document.getElementById('logContent');
+            const itemDiv = document.createElement('div');
+            itemDiv.className = 'log-item';
+            itemDiv.id = `log-item-${msgId}`;
+            itemDiv.innerHTML = `
+                <div class="btn-group">
+                    <button class="btn-action btn-edit" onclick="editMessage('${msgId}')">✏️ 編輯</button>
+                    <button class="btn-action btn-del" id="del-btn-${msgId}" onclick="toggleDelete('${msgId}')">❌ 撤回</button>
+                </div>
+                <span class="time">[${timeStamp}]</span> <strong>標籤:</strong> <span id="text-orig-${msgId}">${originalText}</span><br>
+                <span class="time" style="visibility:hidden">[${timeStamp}]</span> <strong style="color:#2980b9;">英文:</strong> <span id="text-eng-${msgId}">${translatedText}</span>
+            `;
+            logContentEl.appendChild(itemDiv);
+            requestAnimationFrame(() => itemDiv.scrollIntoView({ behavior: 'smooth', block: 'end' }));
+
+            if (mqttClient && mqttClient.connected) {
+                mqttClient.publish(currentTopic, JSON.stringify({
+                    type: 'chat', id: msgId, time: timeStamp, original: originalText, english: translatedText
+                }));
+            }
+        }
+
+        function editMessage(msgId) {
+            const item = fullTranscript.find(x => x.id === msgId);
+            if (!item) return;
+
+            const newOriginal = prompt("編輯標籤：", item.original);
+            if (newOriginal === null) return;
+            const newEnglish = prompt("編輯英文：", item.english);
+            if (newEnglish === null) return;
+
+            item.original = newOriginal.trim();
+            item.english = newEnglish.trim();
+
+            document.getElementById(`text-orig-${msgId}`).textContent = item.original;
+            document.getElementById(`text-eng-${msgId}`).textContent = item.english;
+
+            if (mqttClient && mqttClient.connected) {
+                mqttClient.publish(currentTopic, JSON.stringify({
+                    type: 'control', action: 'edit', id: msgId, original: item.original, english: item.english
+                }));
+            }
+        }
+        window.editMessage = editMessage;
+
+        function toggleDelete(msgId) {
+            const item = fullTranscript.find(x => x.id === msgId);
+            const el = document.getElementById(`log-item-${msgId}`);
+            const btn = document.getElementById(`del-btn-${msgId}`);
+            if (!item || !el) return;
+
+            item.isDeleted = !item.isDeleted;
+            if (item.isDeleted) {
+                el.classList.add('deleted-item');
+                btn.textContent = '↩️ 恢復';
+                btn.classList.add('restore');
+                if (mqttClient && mqttClient.connected) mqttClient.publish(currentTopic, JSON.stringify({ type: 'control', action: 'delete', id: msgId }));
+            } else {
+                el.classList.remove('deleted-item');
+                btn.textContent = '❌ 撤回';
+                btn.classList.remove('restore');
+                if (mqttClient && mqttClient.connected) mqttClient.publish(currentTopic, JSON.stringify({ type: 'control', action: 'restore', id: msgId }));
+            }
+        }
+        window.toggleDelete = toggleDelete;
+
+        document.getElementById('startBtn').addEventListener('click', async () => {
+            const isAudioOk = await initAudioRecording();
+            if (!isAudioOk) return;
+
+            fullTranscript = [];
+            audioChunks = [];
+            document.getElementById('logContent').innerHTML = '';
+            document.getElementById('liveInterim').textContent = '🎙️ 6 秒循環錄音中 (本地 GPU 處理)...';
+            document.getElementById('status').textContent = '● 正在持續收音...';
+            document.getElementById('status').classList.add('recording');
+
+            mediaRecorder.start();
+            sliceTimer = setInterval(sliceAndSendAudio, SLICE_INTERVAL);
+
+            document.getElementById('startBtn').disabled = true;
+            document.getElementById('stopBtn').disabled = false;
+            document.getElementById('saveBtn').disabled = true;
+        });
+
+        document.getElementById('stopBtn').addEventListener('click', () => {
+            if (sliceTimer) clearInterval(sliceTimer);
+            if (mediaRecorder && mediaRecorder.state === "recording") mediaRecorder.stop();
+            
+            document.getElementById('status').textContent = '已停止錄音';
+            document.getElementById('status').classList.remove('recording');
+            document.getElementById('liveInterim').textContent = '(已停止錄音)';
+            
+            document.getElementById('startBtn').disabled = false;
+            document.getElementById('stopBtn').disabled = true;
+            if (fullTranscript.length > 0) document.getElementById('saveBtn').disabled = false;
+        });
+
+        document.getElementById('saveBtn').addEventListener('click', () => {
+            let fileContent = "=== 語音即時翻譯紀錄 (本地 Whisper) ===\n\n";
+            fullTranscript.filter(item => !item.isDeleted).forEach(item => {
+                fileContent += `[${item.time}]\n標籤: ${item.original}\n英文: ${item.english}\n\n`;
+            });
+            const blob = new Blob([fileContent], { type: 'text/plain;charset=utf-8' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = `Whisper翻譯紀錄_${new Date().toISOString().slice(0,10)}.txt`;
+            a.click();
+        });
+    </script>
+</body>
+</html>
